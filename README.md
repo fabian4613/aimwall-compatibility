@@ -36,3 +36,15 @@ Estos son los únicos datos que el catálogo puede aportar cuando el volcado ofi
 El operador edita `catalog-source.json` en su copia local, agrega o actualiza el perfil de la nueva compilación y ejecuta el publicador privado de AIMWALL. El publicador incrementa la revisión, firma el contenido con la clave privada protegida por Windows y reemplaza `catalog.json`. La clave privada nunca forma parte de este repositorio.
 
 Los clientes vuelven a consultar el catálogo automáticamente al iniciar, al reintentar una actualización de perfil o al forzar la actualización desde el panel. Conservan la última revisión válida en caché si no hay conexión.
+
+## Automatización en GitHub Actions
+
+El workflow [`.github/workflows/update-catalog.yml`](.github/workflows/update-catalog.yml) se ejecuta cada 10 minutos y también puede lanzarse manualmente desde la pestaña **Actions**.
+
+1. Consulta el índice de rbxoffsets y detecta identificadores nuevos.
+2. Descarga el volcado oficial de cada uno. Si ya trae todos los campos obligatorios, no necesita complemento.
+3. Si faltan campos internos, consulta fuentes públicas independientes para esa compilación exacta y exige consenso. Nunca publica un valor aislado ni inferido de otra build.
+4. Si todos los campos obligatorios quedan confirmados, actualiza `catalog-source.json`, incrementa la revisión, firma `catalog.json` con RSA-SHA256 y hace commit/push como `github-actions[bot]`.
+5. Si todavía no hay consenso, no modifica el catálogo: deja el detalle en el resumen de la ejecución y reintenta en la próxima vuelta.
+
+La clave privada se guarda como secreto cifrado `CATALOG_PRIVATE_KEY` del repositorio y solo se expone al workflow programado/manual de la rama principal. El script público de automatización es `tools/Update-Catalog.ps1`; `tools/normalize-json.py` solo normaliza claves duplicadas por mayúsculas/minúsculas del volcado oficial. Ninguno de estos archivos contiene la clave privada ni código fuente de AIMWALL.

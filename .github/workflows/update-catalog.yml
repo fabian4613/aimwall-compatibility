@@ -1,0 +1,45 @@
+name: Actualizar catalogo de compatibilidad
+
+# Consulta rbxoffsets cada 10 minutos y tambien puede ejecutarse a mano.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aimwall-catalog-update
+  cancel-in-progress: false
+
+jobs:
+  update-catalog:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar catalogo firmado
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preparar Python para normalizar JSON oficial
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Detectar build nueva, corroborar y publicar revision firmada
+        shell: pwsh
+        env:
+          CATALOG_PRIVATE_KEY: ${{ secrets.CATALOG_PRIVATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./tools/Update-Catalog.ps1 -RepoRoot $env:GITHUB_WORKSPACE
+
+      - name: Publicar resumen en la ejecucion
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath 'pipeline-summary.md') {
+            Get-Content -LiteralPath 'pipeline-summary.md' -Raw -Encoding UTF8 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
