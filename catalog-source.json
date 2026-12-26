@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "product": "AIMWALL",
+  "profiles": {
+    "version-52ce6b53b208434f": {
+      "VisualEngine": {
+        "Pointer": 149452920,
+        "ViewMatrix": 432
+      },
+      "DataModel": {
+        "Workspace": 360
+      },
+      "Humanoid": {
+        "Health": 388
+      },
+      "Player": {
+        "ModelInstance": 720,
+        "UserId": 184,
+        "Team": 784
+      },
+      "PrimitiveFlags": {
+        "Anchored": 1
+      }
+    }
+  }
+}
