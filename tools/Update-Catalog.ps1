@@ -111,6 +111,13 @@ $MovementBaseline=@{
     'Model/PrimaryPart'=600;'Primitive/Flags'=446;'Primitive/AssemblyLinearVelocity'=224;
     'PrimitiveFlags/Anchored'=1
 }
+# Valores medidos en vivo que corrigen una fuente que quedó desactualizada para
+# una build concreta. En 0.751.0.7511608 el byte de flags de un personaje
+# activo tiene el bit 0 en 1 y el bit 1 en 0; el anclaje es el bit 1 (máscara 2).
+# RbxDumperV3 también informa Anchored=2 para esa build.
+$MovementFieldOverrides=@{
+    'version-dad5a61e875c45b3'=@{ 'PrimitiveFlags/Anchored'=2 }
+}
 $OptionalWanted=@('Player/Team')
 $Wanted=@($SupportedRequired)+@($OptionalWanted)+@($MovementFields)
 
@@ -370,6 +377,10 @@ function Get-BaselineSourceSnapshot([string]$Version){
 }
 
 function Resolve-MovementField([string]$Pair){
+    if($MovementFieldOverrides.ContainsKey($script:CurrentTargetVersion) -and $MovementFieldOverrides[$script:CurrentTargetVersion].ContainsKey($Pair)){
+        $overrideValue=[long]$MovementFieldOverrides[$script:CurrentTargetVersion][$Pair]
+        return [pscustomobject]@{Resolved=$true;Value=$overrideValue;Detail="valor verificado en vivo para esta build"}
+    }
     $baseline=Get-BaselineMovementProfile $script:CurrentTargetVersion
     $baselineSnapshot=Get-BaselineSourceSnapshot $baseline.Version
     $compared=0

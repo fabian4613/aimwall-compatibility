@@ -133,7 +133,7 @@
         "AssemblyLinearVelocity": 224
       },
       "PrimitiveFlags": {
-        "Anchored": 1
+        "Anchored": 2
       }
     }
   }
