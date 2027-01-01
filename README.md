@@ -15,12 +15,13 @@ Cada perfil se asocia al identificador exacto `version-<16 hexadecimales>`. Nunc
 
 El sobre firmado tiene dos campos Base64: `payload` (el catálogo codificado en UTF-8) y `signature` (RSA-SHA256 sobre los bytes exactos de `payload`). Los clientes rechazan catálogos sin firma válida, con esquema incorrecto, valores no enteros o revisiones anteriores a la ya aceptada.
 
-## Versiones incluidas al 26/12/2026
+## Versiones incluidas (revisión 5, 01/01/2027)
 
-La **revisión 2** del catálogo firmado incluye las cinco compilaciones más recientes de Roblox. El ejecutable de AIMWALL además las lleva incorporadas para funcionar sin conexión.
+La **revisión 5** del catálogo firmado incluye las seis compilaciones más recientes de Roblox. El ejecutable de AIMWALL además las lleva incorporadas para funcionar sin conexión.
 
 | Compilación de Roblox | Identificador | `VisualEngine/Pointer` |
 | --- | --- | --- |
+| 0.751.0.7511608 | `version-dad5a61e875c45b3` | `149461240` (`0x8E898F8`) |
 | 0.751.0.7511605 | `version-52ce6b53b208434f` | `149452920` (`0x8E87878`) |
 | 0.751.0.7511602 | `version-c1f9d027352b4852` | `149452920` (`0x8E87878`) |
 | 0.751.0.7511594 | `version-43c2aca1168645f1` | `149452664` (`0x8E87778`) |
@@ -43,8 +44,10 @@ El workflow [`.github/workflows/update-catalog.yml`](.github/workflows/update-ca
 
 1. Consulta el índice de rbxoffsets y detecta identificadores nuevos.
 2. Descarga el volcado oficial de cada uno. Si ya trae todos los campos obligatorios, no necesita complemento.
-3. Si faltan campos internos, consulta fuentes públicas independientes para esa compilación exacta y exige consenso. Nunca publica un valor aislado ni inferido de otra build.
+3. Si faltan campos internos, consulta fuentes públicas independientes para esa compilación exacta y contrasta los valores. Nunca infiere offsets de otra build. `getvexor` es la fuente primaria y completa: si es la única que publica un campo (por ejemplo `Player/UserId`, que `dems` no publica), su valor se acepta como fuente única y queda registrado en el resumen. Si dos o más fuentes publican un campo y no coinciden, no se publica. Se descarta el valor de `dems` para `Humanoid/Health` cuando coincide con `HealthDisplayDistance` y difiere del `Health` de `getvexor` (error de etiquetado detectado en 0.751.0.7511608).
 4. Si todos los campos obligatorios quedan confirmados, actualiza `catalog-source.json`, incrementa la revisión, firma `catalog.json` con RSA-SHA256 y hace commit/push como `github-actions[bot]`.
 5. Si todavía no hay consenso, no modifica el catálogo: deja el detalle en el resumen de la ejecución y reintenta en la próxima vuelta.
 
 La clave privada se guarda como secreto cifrado `CATALOG_PRIVATE_KEY` del repositorio y solo se expone al workflow programado/manual de la rama principal. El script público de automatización es `tools/Update-Catalog.ps1`; `tools/normalize-json.py` solo normaliza claves duplicadas por mayúsculas/minúsculas del volcado oficial. Ninguno de estos archivos contiene la clave privada ni código fuente de AIMWALL.
+
+El flujo manual (`manual_publish=true`) firma `catalog-source.json` tal cual, pero antes ejecuta `Update-Catalog.ps1 -ValidateSourceOnly`: valida estructura, campos obligatorios y que cada perfil nuevo o modificado coincida con el consenso de fuentes. Si algo no coincide, no se firma ni se publica. Así se evita, por ejemplo, publicar un `VisualEngine/Pointer` copiado de otra compilación.

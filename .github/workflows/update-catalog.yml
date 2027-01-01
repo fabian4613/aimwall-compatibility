@@ -31,8 +31,7 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Preparar Python para normalizar JSON oficial
-        if: ${{ inputs.manual_publish != true }}
+      - name: Preparar Python para normalizar y validar JSON
         uses: actions/setup-python@v5
         with:
           python-version: '3.x'
@@ -53,6 +52,7 @@ jobs:
           CATALOG_PRIVATE_KEY: ${{ secrets.CATALOG_PRIVATE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
+          ./tools/Update-Catalog.ps1 -RepoRoot $env:GITHUB_WORKSPACE -ValidateSourceOnly
           $sourcePath  = Join-Path $env:GITHUB_WORKSPACE 'catalog-source.json'
           $catalogPath = Join-Path $env:GITHUB_WORKSPACE 'catalog.json'
 

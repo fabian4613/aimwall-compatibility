@@ -2,7 +2,8 @@
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$PrivateKeyXml = $env:CATALOG_PRIVATE_KEY,
     [switch]$DryRun,
-    [string[]]$ProbeOnly = @()
+    [string[]]$ProbeOnly = @(),
+    [switch]$ValidateSourceOnly
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
@@ -29,14 +30,22 @@ function Get-Prop($Object,[string]$Name){
 }
 
 function Get-HttpText([string]$Url,[int]$TimeoutSec=25){
-    try{
-        $response=Invoke-WebRequest -Uri $Url -TimeoutSec $TimeoutSec -UseBasicParsing -Headers @{'User-Agent'='AIMWALL-CatalogBot/1.0';Accept='application/json,*/*'} -ErrorAction Stop
-        if([int]$response.StatusCode -ne 200){ return $null }
-        if($response.RawContentLength -gt 4MB){ return $null }
-        return [string]$response.Content
-    }catch{
-        return $null
+    for($attempt=1;$attempt -le 3;$attempt++){
+        try{
+            $response=Invoke-WebRequest -Uri $Url -TimeoutSec $TimeoutSec -UseBasicParsing -Headers @{'User-Agent'='AIMWALL-CatalogBot/1.0';Accept='application/json,*/*'} -ErrorAction Stop
+            if([int]$response.StatusCode -ne 200){ return $null }
+            if($response.RawContentLength -gt 4MB){ return $null }
+            return [string]$response.Content
+        }catch{
+            $status=$null
+            try{
+                if($null -ne $_.Exception.Response -and $null -ne $_.Exception.Response.StatusCode){ $status=[int]$_.Exception.Response.StatusCode }
+            }catch{}
+            if($status -ge 400 -and $status -lt 500 -and $status -ne 408 -and $status -ne 429){ return $null }
+            if($attempt -lt 3){ Start-Sleep -Seconds $attempt }
+        }
     }
+    return $null
 }
 
 function ConvertFrom-JsonLenient([string]$Text){
@@ -116,14 +125,21 @@ function Select-WantedFields($Offsets){
 
 $script:Candidates=@{}
 $script:SourceStatus=[ordered]@{}
+$script:VexorHealthDisplayDistance=$null
 
 function Get-VexorCandidates([string]$Version){
     $url="https://getvexor.fyi/$Version/offsets.json"
+    $script:VexorHealthDisplayDistance=$null
     $text=Get-HttpText $url
     if($null -eq $text){ $script:SourceStatus['getvexor']='sin respuesta';return }
     try{ $doc=$text|ConvertFrom-Json -ErrorAction Stop }catch{ $script:SourceStatus['getvexor']='JSON invalido';return }
     if((Get-Prop $doc 'Roblox Version') -ne $Version){ $script:SourceStatus['getvexor']='identidad distinta';return }
-    $fields=Select-WantedFields (Get-Prop $doc 'Offsets')
+    $vexorOffsets=Get-Prop $doc 'Offsets'
+    $healthDisplayDistance=Get-Prop (Get-Prop $vexorOffsets 'Humanoid') 'HealthDisplayDistance'
+    if($healthDisplayDistance -is [int] -or $healthDisplayDistance -is [long]){
+        $script:VexorHealthDisplayDistance=[long]$healthDisplayDistance
+    }
+    $fields=Select-WantedFields $vexorOffsets
     $script:Candidates['getvexor']=$fields
     $script:SourceStatus['getvexor']="OK ($($fields.Count) campos utiles)"
 }
@@ -166,13 +182,32 @@ function Get-DemsCandidates([string]$Version){
     $script:SourceStatus['dems']="OK ($($fields.Count) campos utiles)"
 }
 
-function Resolve-Consensus([string]$Pair){
+function Test-DemsMislabeledHealth {
+    # dems ha publicado Humanoid/Health con el valor de HealthDisplayDistance
+    # (0x17c en la build 0.751.0.7511608). Si coincide con ese campo de getvexor
+    # y difiere del Health real, se descarta para no bloquear un falso desacuerdo.
+    if($null -eq $script:VexorHealthDisplayDistance){ return $false }
+    if(-not $script:Candidates.ContainsKey('getvexor')){ return $false }
+    if(-not $script:Candidates.ContainsKey('dems')){ return $false }
+    $gv=$script:Candidates['getvexor'];$dems=$script:Candidates['dems']
+    if(-not $gv.ContainsKey('Humanoid/Health') -or -not $dems.ContainsKey('Humanoid/Health')){ return $false }
+    $demsHealth=[long]$dems['Humanoid/Health'];$gvHealth=[long]$gv['Humanoid/Health']
+    return ($demsHealth -eq [long]$script:VexorHealthDisplayDistance -and $demsHealth -ne $gvHealth)
+}
+
+function Get-ConsensusEntries([string]$Pair){
     $entries=@()
     foreach($name in @('getvexor','heliyyn','dems')){
         if($script:Candidates.ContainsKey($name) -and $script:Candidates[$name].ContainsKey($Pair)){
+            if($name -eq 'dems' -and $Pair -eq 'Humanoid/Health' -and (Test-DemsMislabeledHealth)){ continue }
             $entries+=[pscustomobject]@{Source=$name;Value=[long]$script:Candidates[$name][$Pair]}
         }
     }
+    return $entries
+}
+
+function Resolve-Consensus([string]$Pair){
+    $entries=@(Get-ConsensusEntries $Pair)
     if($entries.Count -eq 0){
         return [pscustomobject]@{Resolved=$false;Value=0;Detail='sin valores publicados'}
     }
@@ -180,11 +215,119 @@ function Resolve-Consensus([string]$Pair){
     $top=$groups[0]
     $topSources=@($top.Group|ForEach-Object{$_.Source})
     $detail=($entries|ForEach-Object{"$($_.Source)=$($_.Value)"}) -join ', '
+    $note=''
+    if($Pair -eq 'Humanoid/Health' -and (Test-DemsMislabeledHealth)){
+        $note=" · aviso: dems=$($script:Candidates['dems']['Humanoid/Health']) coincide con HealthDisplayDistance y se descarta; getvexor Health=$($script:Candidates['getvexor']['Humanoid/Health'])"
+    }
     $unique=($top.Count -ge 2 -and ($groups.Count -eq 1 -or $top.Count -gt $groups[1].Count))
     if($unique){
-        return [pscustomobject]@{Resolved=$true;Value=[long]$top.Name;Detail="acuerdo $($top.Count) fuentes ($($topSources -join ', ')): $detail"}
+        return [pscustomobject]@{Resolved=$true;Value=[long]$top.Name;Detail="acuerdo $($top.Count) fuentes ($($topSources -join ', ')): $detail$note"}
     }
-    return [pscustomobject]@{Resolved=$false;Value=0;Detail="sin consenso suficiente: $detail"}
+    # getvexor es la fuente primaria: si es la unica que publica el campo, se
+    # acepta como fuente unica (p. ej. Player/UserId, que dems no publica).
+    if($entries.Count -eq 1 -and $topSources[0] -eq 'getvexor'){
+        return [pscustomobject]@{Resolved=$true;Value=[long]$top.Name;Detail="fuente unica (getvexor): $detail$note"}
+    }
+    return [pscustomobject]@{Resolved=$false;Value=0;Detail="sin consenso suficiente: $detail$note"}
+}
+
+function Invoke-ValidateSourceDoc($SourceDoc){
+    Add-Summary '# AIMWALL · validación previa de catalog-source.json'
+    Add-Summary ''
+    $failures=@()
+    $profileCount=0
+    $existingProfiles=@{}
+    $catalogPath=Join-Path $RepoRoot 'catalog.json'
+    if(Test-Path -LiteralPath $catalogPath -PathType Leaf){
+        try{
+            $envelopeDoc=Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8|ConvertFrom-Json
+            $oldPayload=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$envelopeDoc.payload))|ConvertFrom-Json
+            foreach($property in $oldPayload.profiles.PSObject.Properties){
+                $existingProfiles[$property.Name]=($property.Value|ConvertTo-Json -Depth 12 -Compress)
+            }
+        }catch{
+            $existingProfiles=@{}
+        }
+    }
+    foreach($property in $SourceDoc.profiles.PSObject.Properties){
+        $version=$property.Name
+        $profileCount++
+        if($version -notmatch '\Aversion-[0-9a-f]{16}\z'){
+            $failures+="$($version): identificador con formato inesperado."
+            continue
+        }
+        $entry=$property.Value
+        if($null -eq $entry -or -not($entry -is [pscustomobject])){
+            $failures+="$($version): perfil vacio o invalido."
+            continue
+        }
+        $declared=@{}
+        foreach($groupProp in $entry.PSObject.Properties){
+            $groupName=$groupProp.Name
+            if($null -eq $groupProp.Value -or -not($groupProp.Value -is [pscustomobject])){
+                $failures+="$($version): el grupo $groupName no es un objeto."
+                continue
+            }
+            foreach($fieldProp in $groupProp.Value.PSObject.Properties){
+                $pair="$groupName/$($fieldProp.Name)"
+                $value=$fieldProp.Value
+                if($null -eq $value -or -not($value -is [int] -or $value -is [long])){
+                    $failures+="$($version): $pair no es un entero."
+                    continue
+                }
+                $number=[long]$value
+                if($number -le 0 -or $number -gt [uint32]::MaxValue){
+                    $failures+="$($version): $pair fuera de rango ($number)."
+                    continue
+                }
+                $declared[$pair]=$number
+            }
+        }
+        foreach($pair in $SupportedRequired){
+            if(-not $declared.ContainsKey($pair)){ $failures+="$($version): falta el campo obligatorio $pair." }
+        }
+        $profileJson=$entry|ConvertTo-Json -Depth 12 -Compress
+        if($existingProfiles.ContainsKey($version) -and $existingProfiles[$version] -eq $profileJson){
+            Add-Summary "- $($version): ya publicado sin cambios; validación estructural correcta."
+            continue
+        }
+        $script:Candidates=@{}
+        $script:SourceStatus=[ordered]@{}
+        $script:VexorHealthDisplayDistance=$null
+        Get-VexorCandidates $version
+        Get-HeliyynCandidates $version
+        Get-DemsCandidates $version
+        $verified=0
+        $unverified=@()
+        foreach($pair in @($declared.Keys)){
+            $result=Resolve-Consensus $pair
+            if($result.Resolved){
+                $verified++
+                if([long]$result.Value -ne [long]$declared[$pair]){
+                    $failures+="$($version): $pair declarado $($declared[$pair]) pero las fuentes confirman $($result.Value) ($($result.Detail))."
+                }
+            }else{
+                $entries=@(Get-ConsensusEntries $pair)
+                if($entries.Count -gt 0){
+                    $failures+="$($version): $pair no tiene consenso suficiente ($($result.Detail))."
+                }else{
+                    $unverified+=$pair
+                }
+            }
+        }
+        $sources=((@($script:SourceStatus.Keys)|ForEach-Object{"$_=$($script:SourceStatus[$_])"}) -join '; ')
+        Add-Summary "- $($version): $verified campos contrastados contra las fuentes; $sources"
+        if($unverified.Count -gt 0){
+            Add-Summary ("  - aviso: sin datos en fuentes para "+($unverified -join ', ')+"; solo validación estructural.")
+        }
+    }
+    if($failures.Count -gt 0){
+        Add-Summary ''
+        foreach($failure in $failures){ Add-Summary "- **ERROR** $failure" }
+        throw 'catalog-source.json no paso la validacion; no se firmo ni publico nada.'
+    }
+    Add-Summary ''
+    Add-Summary "- Validación correcta: $profileCount perfiles revisados. catalog-source.json puede firmarse."
 }
 
 function Get-OfficialProfile([string]$Version,[string]$Base){
@@ -242,6 +385,10 @@ function Invoke-Pipeline {
     $catalogPath=Join-Path $RepoRoot 'catalog.json'
     $sourceDoc=Get-Content -LiteralPath $sourcePath -Raw -Encoding UTF8|ConvertFrom-Json
     if($sourceDoc.schema -ne 1 -or $sourceDoc.product -ne 'AIMWALL'){ throw 'catalog-source.json no tiene schema 1 / AIMWALL.' }
+    if($ValidateSourceOnly){
+        Invoke-ValidateSourceDoc $sourceDoc
+        return
+    }
     $existing=@{}
     foreach($property in $sourceDoc.profiles.PSObject.Properties){ $existing[$property.Name.ToLowerInvariant()]=$true }
     $envelopeDoc=Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8|ConvertFrom-Json
@@ -250,7 +397,7 @@ function Invoke-Pipeline {
     $oldPayload=[Text.Encoding]::UTF8.GetString($oldPayloadBytes)|ConvertFrom-Json
     $currentRevision=[int]$oldPayload.revision
     $rsa=$null
-    if(-not $DryRun -or $ProbeOnly.Count -eq 0){
+    if(-not ($DryRun -and $ProbeOnly.Count -gt 0)){
         $rsa=New-RsaFromPrivateXml $PrivateKeyXml
         if($oldSignature.Length -ne $rsa.KeySize/8 -or -not $rsa.VerifyData($oldPayloadBytes,[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256'),$oldSignature)){
             throw 'La clave del pipeline no corresponde a la firma del catalogo publicado. No se modifico nada.'
@@ -307,6 +454,7 @@ function Invoke-Pipeline {
             }
             $script:Candidates=@{}
             $script:SourceStatus=[ordered]@{}
+            $script:VexorHealthDisplayDistance=$null
             Get-VexorCandidates $version
             Get-HeliyynCandidates $version
             Get-DemsCandidates $version
