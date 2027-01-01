@@ -94,8 +94,25 @@ $SupportedRequired=@(
     'VisualEngine/Pointer','VisualEngine/ViewMatrix','DataModel/Workspace',
     'Humanoid/Health','Player/ModelInstance','Player/UserId'
 )
+# Campos internos que necesita la calibración local de Vuelo/Speed. Se
+# publican como complemento opcional: si no hay una línea base verificada y
+# las fuentes no coinciden, el perfil de lectura se publica igual y el
+# movimiento queda deshabilitado hasta verificarlo.
+$MovementFields=@(
+    'Humanoid/FloorMaterial','Humanoid/HumanoidState','Humanoid/HumanoidStateID',
+    'Humanoid/Walkspeed','Humanoid/HumanoidRootPart','Humanoid/SeatPart',
+    'Model/PrimaryPart','Primitive/Flags','Primitive/AssemblyLinearVelocity',
+    'PrimitiveFlags/Anchored'
+)
+$MovementBaselineVersion='version-52ce6b53b208434f'
+$MovementBaseline=@{
+    'Humanoid/FloorMaterial'=376;'Humanoid/HumanoidState'=2216;'Humanoid/HumanoidStateID'=32;
+    'Humanoid/Walkspeed'=456;'Humanoid/HumanoidRootPart'=1472;'Humanoid/SeatPart'=240;
+    'Model/PrimaryPart'=600;'Primitive/Flags'=446;'Primitive/AssemblyLinearVelocity'=224;
+    'PrimitiveFlags/Anchored'=1
+}
 $OptionalWanted=@('Player/Team')
-$Wanted=@($SupportedRequired)+@($OptionalWanted)
+$Wanted=@($SupportedRequired)+@($OptionalWanted)+@($MovementFields)
 
 function Get-MissingRequired($Offsets){
     $missing=@()
@@ -111,14 +128,23 @@ function Get-MissingRequired($Offsets){
 
 function Select-WantedFields($Offsets){
     $fields=@{}
+    $aliases=@{
+        'Humanoid/Walkspeed'=@('Humanoid/WalkSpeed');
+        'Player/ModelInstance'=@('Player/Character')
+    }
     foreach($pair in $Wanted){
-        $parts=$pair.Split('/',2);$group=Get-Prop $Offsets $parts[0]
-        if($null -eq $group){continue}
-        $value=Get-Prop $group $parts[1]
-        if($null -eq $value -or -not($value -is [int] -or $value -is [long])){continue}
-        $number=[long]$value
-        if($number -le 0 -or $number -gt [uint32]::MaxValue){continue}
-        $fields[$pair]=$number
+        $candidates=@($pair)
+        if($aliases.ContainsKey($pair)){ $candidates+=@($aliases[$pair]) }
+        foreach($candidatePair in $candidates){
+            $parts=$candidatePair.Split('/',2);$group=Get-Prop $Offsets $parts[0]
+            if($null -eq $group){continue}
+            $value=Get-Prop $group $parts[1]
+            if($null -eq $value -or -not($value -is [int] -or $value -is [long])){continue}
+            $number=[long]$value
+            if($number -le 0 -or $number -gt [uint32]::MaxValue){continue}
+            $fields[$pair]=$number
+            break
+        }
     }
     return $fields
 }
@@ -127,6 +153,10 @@ $script:Candidates=@{}
 $script:SourceStatus=[ordered]@{}
 $script:HealthDisplayDistances=@{}
 $script:SourceOrder=@('getvexor','heliyyn','dems','rbxdumperv3','justvalkz')
+$script:PublishedProfiles=@{}
+$script:PublishedOrder=@()
+$script:BaselineSnapshotCache=@{}
+$script:CurrentTargetVersion=$null
 
 function Get-HealthDisplayDistance($Offsets){
     $value=Get-Prop (Get-Prop $Offsets 'Humanoid') 'HealthDisplayDistance'
@@ -184,6 +214,7 @@ function Get-DemsCandidates([string]$Version){
     foreach($pair in $Wanted){
         $key=$pair.Replace('/','.')
         $value=Get-Prop $flat $key
+        if($null -eq $value -and $pair -eq 'Humanoid/Walkspeed'){ $value=Get-Prop $flat 'Humanoid.WalkSpeed' }
         if($null -eq $value -or -not($value -is [int] -or $value -is [long])){continue}
         $number=[long]$value
         if($number -gt 0 -and $number -le [uint32]::MaxValue){ $fields[$pair]=$number }
@@ -291,6 +322,84 @@ function Resolve-Consensus([string]$Pair){
     return [pscustomobject]@{Resolved=$false;Value=0;Detail="sin consenso suficiente: $detail$note"}
 }
 
+function Get-SourceSnapshot([string]$Version){
+    $savedCandidates=$script:Candidates
+    $savedStatus=$script:SourceStatus
+    $savedDistances=$script:HealthDisplayDistances
+    try{
+        $script:Candidates=@{}
+        $script:SourceStatus=[ordered]@{}
+        $script:HealthDisplayDistances=@{}
+        Get-VexorCandidates $Version
+        Get-HeliyynCandidates $Version
+        Get-DemsCandidates $Version
+        Get-RbxDumperCandidates $Version
+        Get-JustValkzCandidates $Version
+        return [pscustomobject]@{Candidates=$script:Candidates;Status=$script:SourceStatus;HealthDisplayDistances=$script:HealthDisplayDistances}
+    }finally{
+        $script:Candidates=$savedCandidates
+        $script:SourceStatus=$savedStatus
+        $script:HealthDisplayDistances=$savedDistances
+    }
+}
+
+function Get-BaselineMovementProfile([string]$TargetVersion){
+    for($i=$script:PublishedOrder.Count-1;$i -ge 0;$i--){
+        $candidate=$script:PublishedOrder[$i]
+        if([string]::Equals($candidate,$TargetVersion,[StringComparison]::OrdinalIgnoreCase)){ continue }
+        $profile=$script:PublishedProfiles[$candidate.ToLowerInvariant()]
+        if($null -eq $profile){ continue }
+        $values=@{}
+        $complete=$true
+        foreach($pair in $MovementFields){
+            $parts=$pair.Split('/',2)
+            $value=Get-Prop (Get-Prop $profile $parts[0]) $parts[1]
+            if($null -eq $value){ $complete=$false;break }
+            $values[$pair]=[long]$value
+        }
+        if($complete){ return [pscustomobject]@{Version=$candidate;Values=$values} }
+    }
+    return [pscustomobject]@{Version=$MovementBaselineVersion;Values=$MovementBaseline}
+}
+
+function Get-BaselineSourceSnapshot([string]$Version){
+    if(-not $script:BaselineSnapshotCache.ContainsKey($Version)){
+        $script:BaselineSnapshotCache[$Version]=Get-SourceSnapshot $Version
+    }
+    return $script:BaselineSnapshotCache[$Version]
+}
+
+function Resolve-MovementField([string]$Pair){
+    $baseline=Get-BaselineMovementProfile $script:CurrentTargetVersion
+    $baselineSnapshot=Get-BaselineSourceSnapshot $baseline.Version
+    $compared=0
+    $unchanged=$true
+    $sourceDetails=@()
+    foreach($name in $script:SourceOrder){
+        $targetHas=$script:Candidates.ContainsKey($name) -and $script:Candidates[$name].ContainsKey($Pair)
+        $baselineHas=$baselineSnapshot.Candidates.ContainsKey($name) -and $baselineSnapshot.Candidates[$name].ContainsKey($Pair)
+        if($targetHas -and $baselineHas){
+            $compared++
+            $targetValue=[long]$script:Candidates[$name][$Pair]
+            $baselineValue=[long]$baselineSnapshot.Candidates[$name][$Pair]
+            $sourceDetails+="$name=$targetValue (base $baselineValue)"
+            if($targetValue -ne $baselineValue){ $unchanged=$false }
+        }
+    }
+    if($compared -gt 0 -and $unchanged -and $baseline.Values.ContainsKey($Pair)){
+        $detail="layout sin cambios respecto de $($baseline.Version); se mantiene el valor verificado"
+        if($sourceDetails.Count -gt 0){ $detail+=" ("+($sourceDetails -join ', ')+")" }
+        return [pscustomobject]@{Resolved=$true;Value=[long]$baseline.Values[$Pair];Detail=$detail}
+    }
+    $fallback=Resolve-Consensus $Pair
+    if($fallback.Resolved -and $fallback.Detail -like 'acuerdo *'){
+        return [pscustomobject]@{Resolved=$true;Value=[long]$fallback.Value;Detail=("cambio de layout; "+$fallback.Detail)}
+    }
+    $reason='sin fuentes comparables con la linea base'
+    if($compared -gt 0){ $reason='hay diferencias respecto de la linea base' }
+    return [pscustomobject]@{Resolved=$false;Value=0;Detail="$reason; no se confirma $Pair (consenso: $($fallback.Detail))"}
+}
+
 function Get-ProfileValueMap($Profile){
     $map=@{}
     if($null -eq $Profile){ return $map }
@@ -324,6 +433,10 @@ function Invoke-ValidateSourceDoc($SourceDoc){
     $failures=@()
     $profileCount=0
     $existingProfiles=@{}
+    $script:PublishedProfiles=@{}
+    $script:PublishedOrder=@()
+    $script:BaselineSnapshotCache=@{}
+    $script:CurrentTargetVersion=$null
     $catalogPath=Join-Path $RepoRoot 'catalog.json'
     if(Test-Path -LiteralPath $catalogPath -PathType Leaf){
         try{
@@ -331,6 +444,8 @@ function Invoke-ValidateSourceDoc($SourceDoc){
             $oldPayload=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$envelopeDoc.payload))|ConvertFrom-Json
             foreach($property in $oldPayload.profiles.PSObject.Properties){
                 $existingProfiles[$property.Name]=$property.Value
+                $script:PublishedProfiles[$property.Name.ToLowerInvariant()]=$property.Value
+                $script:PublishedOrder+=@($property.Name)
             }
         }catch{
             $existingProfiles=@{}
@@ -377,6 +492,7 @@ function Invoke-ValidateSourceDoc($SourceDoc){
             Add-Summary "- $($version): ya publicado sin cambios; validación estructural correcta."
             continue
         }
+        $script:CurrentTargetVersion=$version
         $script:Candidates=@{}
         $script:SourceStatus=[ordered]@{}
         $script:HealthDisplayDistances=@{}
@@ -388,7 +504,8 @@ function Invoke-ValidateSourceDoc($SourceDoc){
         $verified=0
         $unverified=@()
         foreach($pair in @($declared.Keys)){
-            $result=Resolve-Consensus $pair
+            if($MovementFields -contains $pair){ $result=Resolve-MovementField $pair }
+            else{ $result=Resolve-Consensus $pair }
             if($result.Resolved){
                 $verified++
                 if([long]$result.Value -ne [long]$declared[$pair]){
@@ -486,6 +603,10 @@ function Invoke-Pipeline {
     foreach($property in $sourceDoc.profiles.PSObject.Properties){ $sourceProfiles[$property.Name.ToLowerInvariant()]=$property.Value }
     $publishedProfiles=@{}
     foreach($property in $oldPayload.profiles.PSObject.Properties){ $publishedProfiles[$property.Name.ToLowerInvariant()]=$property.Value }
+    $script:PublishedProfiles=$publishedProfiles
+    $script:PublishedOrder=@($oldPayload.profiles.PSObject.Properties | ForEach-Object { $_.Name })
+    $script:BaselineSnapshotCache=@{}
+    $script:CurrentTargetVersion=$null
     # La deteccion de builds nuevas se hace contra el catalogo FIRMADO. Si un
     # perfil quedo en catalog-source.json sin firmar, el pipeline no debe
     # saltearlo: lo vuelve a resolver por consenso y lo publica.
@@ -544,6 +665,7 @@ function Invoke-Pipeline {
             }
             Add-Summary ''
             Add-Summary "## $version"
+            $script:CurrentTargetVersion=$version
             $official=Get-OfficialProfile $version 'https://www.rbxoffsets.com/api/v1/windows/offsets'
             Add-Summary ("- Volcado oficial: "+[string](Get-Prop $official 'Dumper Version')+" · "+[string](Get-Prop $official 'Client Version'))
             $missing=@(Get-MissingRequired (Get-Prop $official 'Offsets'))
@@ -586,6 +708,15 @@ function Invoke-Pipeline {
                     Add-Summary ("  - opcional confirmado $pair = $($result.Value) · $($result.Detail)")
                 }else{
                     Add-Summary ("  - opcional omitido $pair · $($result.Detail)")
+                }
+            }
+            foreach($pair in $MovementFields){
+                $result=Resolve-MovementField $pair
+                if($result.Resolved){
+                    $resolved[$pair]=[long]$result.Value
+                    Add-Summary ("  - movimiento confirmado $pair = $($result.Value) · $($result.Detail)")
+                }else{
+                    Add-Summary ("  - movimiento omitido $pair · $($result.Detail)")
                 }
             }
             if(-not $allRequiredResolved){

@@ -79,12 +79,25 @@
         "Workspace": 360
       },
       "Humanoid": {
-        "Health": 388
+        "Health": 388,
+        "FloorMaterial": 376,
+        "HumanoidState": 2216,
+        "HumanoidStateID": 32,
+        "Walkspeed": 456,
+        "HumanoidRootPart": 1472,
+        "SeatPart": 240
       },
       "Player": {
         "ModelInstance": 720,
         "UserId": 184,
         "Team": 784
+      },
+      "Model": {
+        "PrimaryPart": 600
+      },
+      "Primitive": {
+        "Flags": 446,
+        "AssemblyLinearVelocity": 224
       },
       "PrimitiveFlags": {
         "Anchored": 1
@@ -99,12 +112,28 @@
         "Workspace": 360
       },
       "Humanoid": {
-        "Health": 388
+        "Health": 388,
+        "FloorMaterial": 376,
+        "HumanoidState": 2216,
+        "HumanoidStateID": 32,
+        "Walkspeed": 456,
+        "HumanoidRootPart": 1472,
+        "SeatPart": 240
       },
       "Player": {
         "ModelInstance": 720,
         "UserId": 184,
         "Team": 784
+      },
+      "Model": {
+        "PrimaryPart": 600
+      },
+      "Primitive": {
+        "Flags": 446,
+        "AssemblyLinearVelocity": 224
+      },
+      "PrimitiveFlags": {
+        "Anchored": 1
       }
     }
   }

@@ -15,9 +15,9 @@ Cada perfil se asocia al identificador exacto `version-<16 hexadecimales>`. Nunc
 
 El sobre firmado tiene dos campos Base64: `payload` (el catálogo codificado en UTF-8) y `signature` (RSA-SHA256 sobre los bytes exactos de `payload`). Los clientes rechazan catálogos sin firma válida, con esquema incorrecto, valores no enteros o revisiones anteriores a la ya aceptada.
 
-## Versiones incluidas (revisión 5, 01/01/2027)
+## Versiones incluidas (revisión 6, 01/01/2027)
 
-La **revisión 5** del catálogo firmado incluye las seis compilaciones más recientes de Roblox. El ejecutable de AIMWALL además las lleva incorporadas para funcionar sin conexión.
+La **revisión 6** del catálogo firmado incluye las seis compilaciones más recientes de Roblox. El ejecutable de AIMWALL además las lleva incorporadas para funcionar sin conexión.
 
 | Compilación de Roblox | Identificador | `VisualEngine/Pointer` |
 | --- | --- | --- |
@@ -29,6 +29,8 @@ La **revisión 5** del catálogo firmado incluye las seis compilaciones más rec
 | 0.751.0.7511587 | `version-219ebb0408944973` | `149453048` (`0x8E878F8`) |
 
 Campos internos comunes confirmados para esas compilaciones: `VisualEngine/ViewMatrix=432`, `DataModel/Workspace=360`, `Humanoid/Health=388`, `Player/ModelInstance=720`, `Player/UserId=184` y `Player/Team=784`. La entrada de `52ce…` incluye además `PrimitiveFlags/Anchored=1`.
+
+Para `52ce…` y `dad5…` el catálogo aporta también los campos internos que necesita la calibración local de Vuelo/Speed y que el volcado oficial no publica: `Humanoid/FloorMaterial=376`, `Humanoid/HumanoidState=2216`, `Humanoid/HumanoidStateID=32`, `Humanoid/Walkspeed=456`, `Humanoid/HumanoidRootPart=1472`, `Humanoid/SeatPart=240`, `Model/PrimaryPart=600`, `Primitive/Flags=446`, `Primitive/AssemblyLinearVelocity=224` y `PrimitiveFlags/Anchored=1`. Los valores de `HumanoidRootPart` y `PrimitiveFlags/Anchored` provienen de la medición en vivo de `52ce…`; no se tomaron los valores de getvexor/RbxDumperV3 para esos dos campos porque contradecían esa medición.
 
 Estos son los únicos datos que el catálogo puede aportar cuando el volcado oficial de rbxoffsets los omite o los publica en cero. El resto de los offsets proviene siempre del volcado oficial de la compilación exacta.
 
@@ -44,7 +46,7 @@ El workflow [`.github/workflows/update-catalog.yml`](.github/workflows/update-ca
 
 1. Consulta el índice de rbxoffsets y detecta identificadores nuevos.
 2. Descarga el volcado oficial de cada uno. Si ya trae todos los campos obligatorios, no necesita complemento.
-3. Si faltan campos internos, consulta fuentes públicas independientes para esa compilación exacta y contrasta los valores. Nunca infiere offsets de otra build. Las fuentes son `getvexor`, `heliynn`, `dems`, `RbxDumperV3` (`ujjal-saha/RbxDumperV3`) y `JustValkz/Offsets` (Valkz Dumper). `getvexor` es la fuente primaria y completa: si es la única que publica un campo, su valor se acepta como fuente única y queda registrado en el resumen. Si dos o más fuentes publican un campo, se exige una mayoría estricta; si empatan o no coinciden, no se publica. Se descarta el valor de `dems` para `Humanoid/Health` cuando coincide con el `HealthDisplayDistance` publicado por otra fuente y alguna fuente publica un `Health` distinto (error de etiquetado detectado en 0.751.0.7511608).
+3. Si faltan campos internos, consulta fuentes públicas independientes para esa compilación exacta y contrasta los valores. Nunca infiere offsets de otra build. Las fuentes son `getvexor`, `heliynn`, `dems`, `RbxDumperV3` (`ujjal-saha/RbxDumperV3`) y `JustValkz/Offsets` (Valkz Dumper). `getvexor` es la fuente primaria y completa: si es la única que publica un campo, su valor se acepta como fuente única y queda registrado en el resumen. Si dos o más fuentes publican un campo, se exige una mayoría estricta; si empatan o no coinciden, no se publica. Se descarta el valor de `dems` para `Humanoid/Health` cuando coincide con el `HealthDisplayDistance` publicado por otra fuente y alguna fuente publica un `Health` distinto (error de etiquetado detectado en 0.751.0.7511608). Para los campos de movimiento, si todas las fuentes que publican el campo en la build nueva y en la línea base verificada coinciden en que el valor no cambió, se conserva el valor verificado de la línea base; si cambió, solo se acepta con acuerdo de dos o más fuentes. Si no hay acuerdo, el campo se omite: el perfil de lectura se publica igual y Vuelo/Speed quedan deshabilitados hasta verificarlos.
 4. Si todos los campos obligatorios quedan confirmados, actualiza `catalog-source.json`, incrementa la revisión, firma `catalog.json` con RSA-SHA256 y hace commit/push como `github-actions[bot]`.
 5. Si todavía no hay consenso, no modifica el catálogo: deja el detalle en el resumen de la ejecución y reintenta en la próxima vuelta.
 
