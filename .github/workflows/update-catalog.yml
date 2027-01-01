@@ -1,10 +1,17 @@
 name: Actualizar catalogo de compatibilidad
 
-# Consulta rbxoffsets cada 10 minutos y tambien puede ejecutarse a mano.
+# Corre solo cada 10 min (modo automatico) o cuando lo disparas a mano
+# desde Actions con opcion de publicar tu edicion manual de catalog-source.json.
 on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
+    inputs:
+      manual_publish:
+        description: 'Publicar catalog-source.json tal cual (sin esperar consenso de rbxoffsets)'
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -21,20 +28,68 @@ jobs:
       - name: Descargar catalogo firmado
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Preparar Python para normalizar JSON oficial
+        if: ${{ inputs.manual_publish != true }}
         uses: actions/setup-python@v5
         with:
           python-version: '3.x'
 
-      - name: Detectar build nueva, corroborar y publicar revision firmada
+      - name: '[AUTOMATICO] Detectar build nueva, corroborar y publicar'
+        if: ${{ inputs.manual_publish != true }}
         shell: pwsh
         env:
           CATALOG_PRIVATE_KEY: ${{ secrets.CATALOG_PRIVATE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           ./tools/Update-Catalog.ps1 -RepoRoot $env:GITHUB_WORKSPACE
+
+      - name: '[MANUAL] Firmar y publicar catalog-source.json tal cual'
+        if: ${{ inputs.manual_publish == true }}
+        shell: pwsh
+        env:
+          CATALOG_PRIVATE_KEY: ${{ secrets.CATALOG_PRIVATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sourcePath  = Join-Path $env:GITHUB_WORKSPACE 'catalog-source.json'
+          $catalogPath = Join-Path $env:GITHUB_WORKSPACE 'catalog.json'
+
+          $sourceDoc  = Get-Content -LiteralPath $sourcePath -Raw -Encoding UTF8 | ConvertFrom-Json
+          $oldEnv     = Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          $oldPayload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$oldEnv.payload)) | ConvertFrom-Json
+          $newRev     = [int]$oldPayload.revision + 1
+          $published  = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+
+          $payload = [ordered]@{
+              schema        = 1
+              product       = 'AIMWALL'
+              revision      = $newRev
+              published_utc = $published
+              profiles      = $sourceDoc.profiles
+          }
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Depth 12 -Compress))
+
+          $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider (New-Object Security.Cryptography.CspParameters 24)
+          $rsa.PersistKeyInCsp = $false
+          $rsa.FromXmlString($env:CATALOG_PRIVATE_KEY.Trim())
+          $sig = $rsa.SignData($bytes, [Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256'))
+          $rsa.Dispose()
+
+          $envelope = [ordered]@{
+              payload   = [Convert]::ToBase64String($bytes)
+              signature = [Convert]::ToBase64String($sig)
+          } | ConvertTo-Json -Compress
+          [IO.File]::WriteAllText($catalogPath, $envelope, [Text.UTF8Encoding]::new($false))
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog.json
+          git commit -m "Catalogo: revision $newRev (manual)"
+          git push origin main
+
+          "## Publicado manualmente: revisión $newRev ($published)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Publicar resumen en la ejecucion
         if: always()
