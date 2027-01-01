@@ -44,10 +44,22 @@ El workflow [`.github/workflows/update-catalog.yml`](.github/workflows/update-ca
 
 1. Consulta el índice de rbxoffsets y detecta identificadores nuevos.
 2. Descarga el volcado oficial de cada uno. Si ya trae todos los campos obligatorios, no necesita complemento.
-3. Si faltan campos internos, consulta fuentes públicas independientes para esa compilación exacta y contrasta los valores. Nunca infiere offsets de otra build. `getvexor` es la fuente primaria y completa: si es la única que publica un campo (por ejemplo `Player/UserId`, que `dems` no publica), su valor se acepta como fuente única y queda registrado en el resumen. Si dos o más fuentes publican un campo y no coinciden, no se publica. Se descarta el valor de `dems` para `Humanoid/Health` cuando coincide con `HealthDisplayDistance` y difiere del `Health` de `getvexor` (error de etiquetado detectado en 0.751.0.7511608).
+3. Si faltan campos internos, consulta fuentes públicas independientes para esa compilación exacta y contrasta los valores. Nunca infiere offsets de otra build. Las fuentes son `getvexor`, `heliynn`, `dems`, `RbxDumperV3` (`ujjal-saha/RbxDumperV3`) y `JustValkz/Offsets` (Valkz Dumper). `getvexor` es la fuente primaria y completa: si es la única que publica un campo, su valor se acepta como fuente única y queda registrado en el resumen. Si dos o más fuentes publican un campo, se exige una mayoría estricta; si empatan o no coinciden, no se publica. Se descarta el valor de `dems` para `Humanoid/Health` cuando coincide con el `HealthDisplayDistance` publicado por otra fuente y alguna fuente publica un `Health` distinto (error de etiquetado detectado en 0.751.0.7511608).
 4. Si todos los campos obligatorios quedan confirmados, actualiza `catalog-source.json`, incrementa la revisión, firma `catalog.json` con RSA-SHA256 y hace commit/push como `github-actions[bot]`.
 5. Si todavía no hay consenso, no modifica el catálogo: deja el detalle en el resumen de la ejecución y reintenta en la próxima vuelta.
+
+El pipeline detecta builds nuevas contra el **catálogo firmado**, no contra `catalog-source.json`. Antes de publicar exige que `catalog-source.json` coincida con el catálogo firmado en los perfiles ya publicados y que no queden perfiles pendientes de firma sin resolver; si algo no cuadra, falla sin modificar nada. Así un perfil agregado a mano sin firmar no se saltea ni se firma sin consenso.
 
 La clave privada se guarda como secreto cifrado `CATALOG_PRIVATE_KEY` del repositorio y solo se expone al workflow programado/manual de la rama principal. El script público de automatización es `tools/Update-Catalog.ps1`; `tools/normalize-json.py` solo normaliza claves duplicadas por mayúsculas/minúsculas del volcado oficial. Ninguno de estos archivos contiene la clave privada ni código fuente de AIMWALL.
 
 El flujo manual (`manual_publish=true`) firma `catalog-source.json` tal cual, pero antes ejecuta `Update-Catalog.ps1 -ValidateSourceOnly`: valida estructura, campos obligatorios y que cada perfil nuevo o modificado coincida con el consenso de fuentes. Si algo no coincide, no se firma ni se publica. Así se evita, por ejemplo, publicar un `VisualEngine/Pointer` copiado de otra compilación.
+
+También se puede lanzar el workflow con `probe_version=<identificador>` para ejecutar solo un DryRun de esa build y ver el detalle de fuentes y consenso, sin firmar ni publicar.
+
+## Fuentes consultadas
+
+- `getvexor`: `https://getvexor.fyi/<version>/offsets.json`
+- `heliynn`: `guest-king/heliynn.github.io` (volcado por build o predump)
+- `dems`: `svanidzedeme57-max/dems-offsets` (`versions/<version>/bundle.json`)
+- `RbxDumperV3`: `ujjal-saha/RbxDumperV3` (`<version>/Offsets.json`)
+- `JustValkz/Offsets`: `JustValkz/Offsets` (`<version>/offsets.json`)

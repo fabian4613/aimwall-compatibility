@@ -1,7 +1,7 @@
 name: Actualizar catalogo de compatibilidad
 
 # Corre solo cada 10 min (modo automatico) o cuando lo disparas a mano
-# desde Actions con opcion de publicar tu edicion manual de catalog-source.json.
+# desde Actions con opcion de publicar tu edicion manual o probar una build.
 on:
   schedule:
     - cron: '*/10 * * * *'
@@ -12,6 +12,11 @@ on:
         required: true
         type: boolean
         default: false
+      probe_version:
+        description: 'Opcional: probar una build en DryRun sin publicar (ej. version-0123456789abcdef)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -37,7 +42,7 @@ jobs:
           python-version: '3.x'
 
       - name: '[AUTOMATICO] Detectar build nueva, corroborar y publicar'
-        if: ${{ inputs.manual_publish != true }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.manual_publish != true && inputs.probe_version == '') }}
         shell: pwsh
         env:
           CATALOG_PRIVATE_KEY: ${{ secrets.CATALOG_PRIVATE_KEY }}
@@ -46,7 +51,7 @@ jobs:
           ./tools/Update-Catalog.ps1 -RepoRoot $env:GITHUB_WORKSPACE
 
       - name: '[MANUAL] Firmar y publicar catalog-source.json tal cual'
-        if: ${{ inputs.manual_publish == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.manual_publish == true && inputs.probe_version == '' }}
         shell: pwsh
         env:
           CATALOG_PRIVATE_KEY: ${{ secrets.CATALOG_PRIVATE_KEY }}
@@ -90,6 +95,13 @@ jobs:
           git push origin main
 
           "## Publicado manualmente: revisión $newRev ($published)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: '[PROBE] Probar build en DryRun sin publicar'
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.probe_version != '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./tools/Update-Catalog.ps1 -RepoRoot $env:GITHUB_WORKSPACE -DryRun -ProbeOnly "${{ inputs.probe_version }}"
 
       - name: Publicar resumen en la ejecucion
         if: always()

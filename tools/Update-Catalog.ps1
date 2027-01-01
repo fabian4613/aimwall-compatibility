@@ -125,20 +125,27 @@ function Select-WantedFields($Offsets){
 
 $script:Candidates=@{}
 $script:SourceStatus=[ordered]@{}
-$script:VexorHealthDisplayDistance=$null
+$script:HealthDisplayDistances=@{}
+$script:SourceOrder=@('getvexor','heliyyn','dems','rbxdumperv3','justvalkz')
+
+function Get-HealthDisplayDistance($Offsets){
+    $value=Get-Prop (Get-Prop $Offsets 'Humanoid') 'HealthDisplayDistance'
+    if($value -is [int] -or $value -is [long]){
+        $number=[long]$value
+        if($number -gt 0 -and $number -le [uint32]::MaxValue){ return $number }
+    }
+    return $null
+}
 
 function Get-VexorCandidates([string]$Version){
     $url="https://getvexor.fyi/$Version/offsets.json"
-    $script:VexorHealthDisplayDistance=$null
     $text=Get-HttpText $url
     if($null -eq $text){ $script:SourceStatus['getvexor']='sin respuesta';return }
     try{ $doc=$text|ConvertFrom-Json -ErrorAction Stop }catch{ $script:SourceStatus['getvexor']='JSON invalido';return }
     if((Get-Prop $doc 'Roblox Version') -ne $Version){ $script:SourceStatus['getvexor']='identidad distinta';return }
     $vexorOffsets=Get-Prop $doc 'Offsets'
-    $healthDisplayDistance=Get-Prop (Get-Prop $vexorOffsets 'Humanoid') 'HealthDisplayDistance'
-    if($healthDisplayDistance -is [int] -or $healthDisplayDistance -is [long]){
-        $script:VexorHealthDisplayDistance=[long]$healthDisplayDistance
-    }
+    $healthDisplayDistance=Get-HealthDisplayDistance $vexorOffsets
+    if($null -ne $healthDisplayDistance){ $script:HealthDisplayDistances['getvexor']=$healthDisplayDistance }
     $fields=Select-WantedFields $vexorOffsets
     $script:Candidates['getvexor']=$fields
     $script:SourceStatus['getvexor']="OK ($($fields.Count) campos utiles)"
@@ -154,8 +161,11 @@ function Get-HeliyynCandidates([string]$Version){
         if($null -eq $text){continue}
         try{ $doc=ConvertFrom-JsonLenient $text }catch{continue}
         if((Get-Prop $doc 'Roblox Version') -ne $Version){continue}
-        $fields=Select-WantedFields (Get-Prop $doc 'Offsets')
+        $offsets=Get-Prop $doc 'Offsets'
+        $fields=Select-WantedFields $offsets
         if($fields.Count -eq 0){continue}
+        $healthDisplayDistance=Get-HealthDisplayDistance $offsets
+        if($null -ne $healthDisplayDistance){ $script:HealthDisplayDistances['heliyyn']=$healthDisplayDistance }
         $script:Candidates['heliyyn']=$fields
         $script:SourceStatus['heliyyn']="OK ($($fields.Count) campos utiles)"
         return
@@ -182,22 +192,72 @@ function Get-DemsCandidates([string]$Version){
     $script:SourceStatus['dems']="OK ($($fields.Count) campos utiles)"
 }
 
+function Get-RbxDumperCandidates([string]$Version){
+    $url="https://raw.githubusercontent.com/ujjal-saha/RbxDumperV3/main/$Version/Offsets.json"
+    $text=Get-HttpText $url
+    if($null -eq $text){ $script:SourceStatus['rbxdumperv3']='sin volcado para esta build';return }
+    try{ $doc=$text|ConvertFrom-Json -ErrorAction Stop }catch{ $script:SourceStatus['rbxdumperv3']='JSON invalido';return }
+    if((Get-Prop $doc 'Roblox Version') -ne $Version){ $script:SourceStatus['rbxdumperv3']='identidad distinta';return }
+    $offsets=Get-Prop $doc 'Offsets'
+    $fields=Select-WantedFields $offsets
+    if($fields.Count -eq 0){ $script:SourceStatus['rbxdumperv3']='sin campos utiles';return }
+    $healthDisplayDistance=Get-HealthDisplayDistance $offsets
+    if($null -ne $healthDisplayDistance){ $script:HealthDisplayDistances['rbxdumperv3']=$healthDisplayDistance }
+    $script:Candidates['rbxdumperv3']=$fields
+    $script:SourceStatus['rbxdumperv3']="OK ($($fields.Count) campos utiles)"
+}
+
+function Get-JustValkzCandidates([string]$Version){
+    $url="https://raw.githubusercontent.com/JustValkz/Offsets/main/$Version/offsets.json"
+    $text=Get-HttpText $url
+    if($null -eq $text){ $script:SourceStatus['justvalkz']='sin volcado para esta build';return }
+    try{ $doc=$text|ConvertFrom-Json -ErrorAction Stop }catch{ $script:SourceStatus['justvalkz']='JSON invalido';return }
+    $metadata=Get-Prop $doc 'metadata'
+    if((Get-Prop $metadata 'roblox_version') -ne $Version){ $script:SourceStatus['justvalkz']='identidad distinta';return }
+    $offsets=Get-Prop $doc 'offsets'
+    $fields=Select-WantedFields $offsets
+    if(-not $fields.ContainsKey('Player/ModelInstance')){
+        # JustValkz publica el mismo offset como Player.Character.
+        $character=Get-Prop (Get-Prop $offsets 'Player') 'Character'
+        if($character -is [int] -or $character -is [long]){
+            $number=[long]$character
+            if($number -gt 0 -and $number -le [uint32]::MaxValue){ $fields['Player/ModelInstance']=$number }
+        }
+    }
+    if($fields.Count -eq 0){ $script:SourceStatus['justvalkz']='sin campos utiles';return }
+    $healthDisplayDistance=Get-HealthDisplayDistance $offsets
+    if($null -ne $healthDisplayDistance){ $script:HealthDisplayDistances['justvalkz']=$healthDisplayDistance }
+    $script:Candidates['justvalkz']=$fields
+    $script:SourceStatus['justvalkz']="OK ($($fields.Count) campos utiles)"
+}
+
 function Test-DemsMislabeledHealth {
     # dems ha publicado Humanoid/Health con el valor de HealthDisplayDistance
-    # (0x17c en la build 0.751.0.7511608). Si coincide con ese campo de getvexor
-    # y difiere del Health real, se descarta para no bloquear un falso desacuerdo.
-    if($null -eq $script:VexorHealthDisplayDistance){ return $false }
-    if(-not $script:Candidates.ContainsKey('getvexor')){ return $false }
+    # (0x17c en la build 0.751.0.7511608). Si coincide con el HealthDisplayDistance
+    # de cualquier otra fuente y alguna fuente publica un Health distinto, se
+    # descarta para no bloquear un falso desacuerdo.
     if(-not $script:Candidates.ContainsKey('dems')){ return $false }
-    $gv=$script:Candidates['getvexor'];$dems=$script:Candidates['dems']
-    if(-not $gv.ContainsKey('Humanoid/Health') -or -not $dems.ContainsKey('Humanoid/Health')){ return $false }
-    $demsHealth=[long]$dems['Humanoid/Health'];$gvHealth=[long]$gv['Humanoid/Health']
-    return ($demsHealth -eq [long]$script:VexorHealthDisplayDistance -and $demsHealth -ne $gvHealth)
+    $dems=$script:Candidates['dems']
+    if(-not $dems.ContainsKey('Humanoid/Health')){ return $false }
+    $demsHealth=[long]$dems['Humanoid/Health']
+    $distanceMatch=$false
+    foreach($name in $script:HealthDisplayDistances.Keys){
+        if($name -eq 'dems'){ continue }
+        if([long]$script:HealthDisplayDistances[$name] -eq $demsHealth){ $distanceMatch=$true;break }
+    }
+    if(-not $distanceMatch){ return $false }
+    foreach($name in $script:SourceOrder){
+        if($name -eq 'dems'){ continue }
+        if($script:Candidates.ContainsKey($name) -and $script:Candidates[$name].ContainsKey('Humanoid/Health')){
+            if([long]$script:Candidates[$name]['Humanoid/Health'] -ne $demsHealth){ return $true }
+        }
+    }
+    return $false
 }
 
 function Get-ConsensusEntries([string]$Pair){
     $entries=@()
-    foreach($name in @('getvexor','heliyyn','dems')){
+    foreach($name in $script:SourceOrder){
         if($script:Candidates.ContainsKey($name) -and $script:Candidates[$name].ContainsKey($Pair)){
             if($name -eq 'dems' -and $Pair -eq 'Humanoid/Health' -and (Test-DemsMislabeledHealth)){ continue }
             $entries+=[pscustomobject]@{Source=$name;Value=[long]$script:Candidates[$name][$Pair]}
@@ -217,7 +277,7 @@ function Resolve-Consensus([string]$Pair){
     $detail=($entries|ForEach-Object{"$($_.Source)=$($_.Value)"}) -join ', '
     $note=''
     if($Pair -eq 'Humanoid/Health' -and (Test-DemsMislabeledHealth)){
-        $note=" · aviso: dems=$($script:Candidates['dems']['Humanoid/Health']) coincide con HealthDisplayDistance y se descarta; getvexor Health=$($script:Candidates['getvexor']['Humanoid/Health'])"
+        $note=" · aviso: dems=$($script:Candidates['dems']['Humanoid/Health']) coincide con HealthDisplayDistance y se descarta"
     }
     $unique=($top.Count -ge 2 -and ($groups.Count -eq 1 -or $top.Count -gt $groups[1].Count))
     if($unique){
@@ -229,6 +289,33 @@ function Resolve-Consensus([string]$Pair){
         return [pscustomobject]@{Resolved=$true;Value=[long]$top.Name;Detail="fuente unica (getvexor): $detail$note"}
     }
     return [pscustomobject]@{Resolved=$false;Value=0;Detail="sin consenso suficiente: $detail$note"}
+}
+
+function Get-ProfileValueMap($Profile){
+    $map=@{}
+    if($null -eq $Profile){ return $map }
+    foreach($group in $Profile.PSObject.Properties){
+        if($null -eq $group.Value){ continue }
+        if($group.Value -is [pscustomobject]){
+            foreach($field in $group.Value.PSObject.Properties){
+                $map["$($group.Name)/$($field.Name)"]=[string]$field.Value
+            }
+        }else{
+            $map[$group.Name]=[string]$group.Value
+        }
+    }
+    return $map
+}
+
+function Test-ProfileEqual($Left,$Right){
+    $a=Get-ProfileValueMap $Left
+    $b=Get-ProfileValueMap $Right
+    if($a.Count -ne $b.Count){ return $false }
+    foreach($key in $a.Keys){
+        if(-not $b.ContainsKey($key)){ return $false }
+        if($a[$key] -ne $b[$key]){ return $false }
+    }
+    return $true
 }
 
 function Invoke-ValidateSourceDoc($SourceDoc){
@@ -243,7 +330,7 @@ function Invoke-ValidateSourceDoc($SourceDoc){
             $envelopeDoc=Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8|ConvertFrom-Json
             $oldPayload=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$envelopeDoc.payload))|ConvertFrom-Json
             foreach($property in $oldPayload.profiles.PSObject.Properties){
-                $existingProfiles[$property.Name]=($property.Value|ConvertTo-Json -Depth 12 -Compress)
+                $existingProfiles[$property.Name]=$property.Value
             }
         }catch{
             $existingProfiles=@{}
@@ -286,17 +373,18 @@ function Invoke-ValidateSourceDoc($SourceDoc){
         foreach($pair in $SupportedRequired){
             if(-not $declared.ContainsKey($pair)){ $failures+="$($version): falta el campo obligatorio $pair." }
         }
-        $profileJson=$entry|ConvertTo-Json -Depth 12 -Compress
-        if($existingProfiles.ContainsKey($version) -and $existingProfiles[$version] -eq $profileJson){
+        if($existingProfiles.ContainsKey($version) -and (Test-ProfileEqual $entry $existingProfiles[$version])){
             Add-Summary "- $($version): ya publicado sin cambios; validación estructural correcta."
             continue
         }
         $script:Candidates=@{}
         $script:SourceStatus=[ordered]@{}
-        $script:VexorHealthDisplayDistance=$null
+        $script:HealthDisplayDistances=@{}
         Get-VexorCandidates $version
         Get-HeliyynCandidates $version
         Get-DemsCandidates $version
+        Get-RbxDumperCandidates $version
+        Get-JustValkzCandidates $version
         $verified=0
         $unverified=@()
         foreach($pair in @($declared.Keys)){
@@ -389,13 +477,19 @@ function Invoke-Pipeline {
         Invoke-ValidateSourceDoc $sourceDoc
         return
     }
-    $existing=@{}
-    foreach($property in $sourceDoc.profiles.PSObject.Properties){ $existing[$property.Name.ToLowerInvariant()]=$true }
     $envelopeDoc=Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8|ConvertFrom-Json
     $oldPayloadBytes=[Convert]::FromBase64String([string]$envelopeDoc.payload)
     $oldSignature=[Convert]::FromBase64String([string]$envelopeDoc.signature)
     $oldPayload=[Text.Encoding]::UTF8.GetString($oldPayloadBytes)|ConvertFrom-Json
     $currentRevision=[int]$oldPayload.revision
+    $sourceProfiles=@{}
+    foreach($property in $sourceDoc.profiles.PSObject.Properties){ $sourceProfiles[$property.Name.ToLowerInvariant()]=$property.Value }
+    $publishedProfiles=@{}
+    foreach($property in $oldPayload.profiles.PSObject.Properties){ $publishedProfiles[$property.Name.ToLowerInvariant()]=$property.Value }
+    # La deteccion de builds nuevas se hace contra el catalogo FIRMADO. Si un
+    # perfil quedo en catalog-source.json sin firmar, el pipeline no debe
+    # saltearlo: lo vuelve a resolver por consenso y lo publica.
+    $existing=$publishedProfiles
     $rsa=$null
     if(-not ($DryRun -and $ProbeOnly.Count -gt 0)){
         $rsa=New-RsaFromPrivateXml $PrivateKeyXml
@@ -407,7 +501,19 @@ function Invoke-Pipeline {
         Add-Summary '# AIMWALL · pipeline del catálogo de compatibilidad'
         Add-Summary ''
         Add-Summary ("- Ejecución UTC: "+$script:UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"))
-        Add-Summary ("- Catálogo actual: revisión $currentRevision con $($existing.Count) versiones")
+        foreach($key in $publishedProfiles.Keys){
+            if(-not $sourceProfiles.ContainsKey($key)){
+                throw "catalog-source.json no contiene el perfil firmado $key. No se modifico nada; reconcilie el archivo o use el flujo manual."
+            }
+            if(-not (Test-ProfileEqual $sourceProfiles[$key] $publishedProfiles[$key])){
+                throw "catalog-source.json tiene cambios sin firmar en $key respecto del catalogo publicado. No se modifico nada; use manual_publish para cambios de perfiles ya firmados."
+            }
+        }
+        $pendingSource=@($sourceProfiles.Keys | Where-Object { -not $publishedProfiles.ContainsKey($_) })
+        Add-Summary ("- Catálogo actual: revisión $currentRevision con $($publishedProfiles.Count) versiones firmadas")
+        if($pendingSource.Count -gt 0){
+            Add-Summary ("- Perfiles en catalog-source.json pendientes de firma: "+($pendingSource -join ', '))
+        }
         if($DryRun){ Add-Summary '- Modo: DryRun (no firma ni publica)' }
 
         $targets=@()
@@ -454,10 +560,12 @@ function Invoke-Pipeline {
             }
             $script:Candidates=@{}
             $script:SourceStatus=[ordered]@{}
-            $script:VexorHealthDisplayDistance=$null
+            $script:HealthDisplayDistances=@{}
             Get-VexorCandidates $version
             Get-HeliyynCandidates $version
             Get-DemsCandidates $version
+            Get-RbxDumperCandidates $version
+            Get-JustValkzCandidates $version
             Add-Summary ("- Fuentes consultadas: "+((@($script:SourceStatus.Keys)|ForEach-Object{"$_=$($script:SourceStatus[$_])"}) -join '; '))
             $resolved=@{}
             $allRequiredResolved=$true
@@ -499,6 +607,10 @@ function Invoke-Pipeline {
             $newEntries[$version]=$entry
         }
         if($ProbeOnly.Count -gt 0 -or $DryRun){ return }
+        $unresolvedSource=@($sourceProfiles.Keys | Where-Object { -not $publishedProfiles.ContainsKey($_) -and -not ($newEntries.Keys -contains $_) })
+        if($unresolvedSource.Count -gt 0){
+            throw ("catalog-source.json contiene perfiles sin firmar que no se resolvieron en esta ejecucion: "+($unresolvedSource -join ', ')+". No se publico nada.")
+        }
         if($newEntries.Count -eq 0){ Add-Summary ''; Add-Summary 'No hubo compilaciones publicables en esta ejecucion. El catálogo no cambia.';return }
         $newProfiles=[ordered]@{}
         foreach($property in $sourceDoc.profiles.PSObject.Properties){ $newProfiles[$property.Name]=$property.Value }
