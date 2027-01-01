@@ -112,11 +112,12 @@ $MovementBaseline=@{
     'PrimitiveFlags/Anchored'=1
 }
 # Valores medidos en vivo que corrigen una fuente que quedó desactualizada para
-# una build concreta. En 0.751.0.7511608 el byte de flags de un personaje
-# activo tiene el bit 0 en 1 y el bit 1 en 0; el anclaje es el bit 1 (máscara 2).
-# RbxDumperV3 también informa Anchored=2 para esa build.
+# una build concreta. En 0.751.0.7511608 los personajes que se mueven tienen
+# flags 217/220/222: el único bit que permanece en 0 es el bit 5 (máscara 32).
+# Las máscaras 1 (getvexor/dems/justvalkz) y 2 (RbxDumperV3) bloqueaban
+# personajes activos.
 $MovementFieldOverrides=@{
-    'version-dad5a61e875c45b3'=@{ 'PrimitiveFlags/Anchored'=2 }
+    'version-dad5a61e875c45b3'=@{ 'PrimitiveFlags/Anchored'=32 }
 }
 $OptionalWanted=@('Player/Team')
 $Wanted=@($SupportedRequired)+@($OptionalWanted)+@($MovementFields)
